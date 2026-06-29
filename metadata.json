@@ -1,0 +1,8 @@
+{
+  "name": "Lid Switch",
+  "description": "Toggle laptop lid-close behavior between sleep and active",
+  "uuid": "lid-switch@dutaahmad",
+  "shell-version": ["50"],
+  "version": 1,
+  "url": "https://github.com/dutaahmad/nothing-on-lid-close"
+}

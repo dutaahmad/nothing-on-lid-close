@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+SCHEMA="org.gnome.settings-daemon.plugins.power"
+KEY_AC="lid-close-ac-action"
+KEY_BATTERY="lid-close-battery-action"
+DATA_DIR="$HOME/.local/share/lid-switch"
+INHIBIT_PID="$DATA_DIR/inhibit.pid"
+STATE_LOCK="$DATA_DIR/saved-lock-enabled"
+STATE_UBUNTU="$DATA_DIR/saved-ubuntu-lock-on-suspend"
+
+cleanup_old_logind_conf() {
+    if [ -f /etc/systemd/logind.conf.d/lid-switch.conf ]; then
+        pkexec sh -c "
+            rm -f /etc/systemd/logind.conf.d/lid-switch.conf
+            systemctl reload systemd-logind 2>/dev/null || true
+        " 2>/dev/null || true
+    fi
+}
+
+start_inhibit() {
+    mkdir -p "$DATA_DIR"
+    systemd-run --user --unit=lid-switch-inhibit \
+        systemd-inhibit --what=handle-lid-switch \
+            --who="lid-switch" \
+            --why="User configured lid close to do nothing" \
+            sleep infinity > /dev/null 2>&1
+    echo "lid-switch-inhibit" > "$INHIBIT_PID"
+}
+
+stop_inhibit() {
+    systemctl --user stop lid-switch-inhibit 2>/dev/null || true
+    systemctl --user reset-failed lid-switch-inhibit 2>/dev/null || true
+    rm -f "$INHIBIT_PID"
+}
+
+save_lock() {
+    mkdir -p "$DATA_DIR"
+    gsettings get org.gnome.desktop.screensaver lock-enabled > "$STATE_LOCK" 2>/dev/null || echo "true" > "$STATE_LOCK"
+    gsettings get org.gnome.desktop.screensaver ubuntu-lock-on-suspend > "$STATE_UBUNTU" 2>/dev/null || echo "true" > "$STATE_UBUNTU"
+}
+
+restore_lock() {
+    if [ -f "$STATE_LOCK" ]; then
+        gsettings set org.gnome.desktop.screensaver lock-enabled "$(cat "$STATE_LOCK")" 2>/dev/null || true
+        rm -f "$STATE_LOCK"
+    else
+        gsettings set org.gnome.desktop.screensaver lock-enabled true 2>/dev/null || true
+    fi
+    if [ -f "$STATE_UBUNTU" ]; then
+        gsettings set org.gnome.desktop.screensaver ubuntu-lock-on-suspend "$(cat "$STATE_UBUNTU")" 2>/dev/null || true
+        rm -f "$STATE_UBUNTU"
+    else
+        gsettings set org.gnome.desktop.screensaver ubuntu-lock-on-suspend true 2>/dev/null || true
+    fi
+}
+
+get_state() {
+    local val
+    val=$(gsettings get "$SCHEMA" "$KEY_AC" 2>/dev/null || echo "")
+    if [[ "$val" == "'nothing'" ]]; then echo "on"; else echo "off"; fi
+}
+
+set_state() {
+    gsettings set "$SCHEMA" "$KEY_AC" "$1"
+    gsettings set "$SCHEMA" "$KEY_BATTERY" "$1"
+}
+
+case "${1:-}" in
+    on)
+        cleanup_old_logind_conf
+        set_state nothing
+        save_lock
+        gsettings set org.gnome.desktop.screensaver lock-enabled false
+        gsettings set org.gnome.desktop.screensaver ubuntu-lock-on-suspend false
+        start_inhibit
+        echo "lid-close: active"
+        ;;
+    off)
+        set_state suspend
+        stop_inhibit
+        restore_lock
+        echo "lid-close: suspend"
+        ;;
+    toggle)
+        if [[ "$(get_state)" == "on" ]]; then
+            set_state suspend
+            stop_inhibit
+            restore_lock
+            echo "lid-close: suspend"
+        else
+            cleanup_old_logind_conf
+            set_state nothing
+            save_lock
+            gsettings set org.gnome.desktop.screensaver lock-enabled false
+            gsettings set org.gnome.desktop.screensaver ubuntu-lock-on-suspend false
+            start_inhibit
+            echo "lid-close: active"
+        fi
+        ;;
+    status)
+        state=$(get_state)
+        echo "$state"
+        ;;
+    *)
+        echo "Usage: lid-switch {on|off|toggle|status}"
+        exit 1
+        ;;
+esac
